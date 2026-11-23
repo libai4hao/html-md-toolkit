@@ -20,8 +20,10 @@
 ```
 
 ```powershell
-python 脚本/html_to_md.py "文章.html" --verify --check-images
+python 脚本/html_to_md.py "文章.html" --verify --check-images --localize-images
 ```
+
+`--localize-images` 把正文远端图下载到 `assets/<md 名>/` 并改写为相对路径；归档必须开，否则 mmbiz 外链迟早失效。
 
 分支 B（图片型图文消息）：
 
@@ -68,6 +70,8 @@ python 脚本/md_verify.py "标题.md"
 | `--alt` | `auto`=用图片前一段文字作 alt；`none`=留空 | `auto` |
 | `--no-frontmatter` | 不生成 YAML 头与 H1 | 关 |
 | `--verify` / `--check-images` | 行覆盖核对 / 图片 URL 状态码核对 | 关 |
+| `--localize-images` | 正文远端图下载到 `assets/<md 名>/NN.ext`，改写为相对路径 | 关 |
+| `--assets-dir` | 图片本地化目标目录 | `<md 同目录>/assets/<md 名>` |
 | `--dry-run` | 只打印统计不写文件 | 关 |
 
 脚本输出 JSON 报告：正文容器来源、移除的页脚、代码块数、图片保留/丢弃数、`section→p` 数量、结构统计、校验结果。
@@ -116,12 +120,16 @@ python 脚本/convert.py 页面.html --apply --frontmatter   # 归档用：补 Y
 
 ## 3. 四个必查的结构缺陷（分支 A，脚本不做，人工复核）
 
+> 下表前四行脚本不处理，必须逐段读过再改；后两行已脚本化（2026-11 起），人工只做复核。
+
 | 现象 | 判据 | 修法 |
 |---|---|---|
 | **引言被吞成列表项** | 列表第一项以「：」结尾且后面还有 ≥2 项 | 该项提为独立段落，与列表之间空一行 |
 | **结论段被塞进列表** | 列表项之后出现缩进 2 空格的独立句子 | 提出列表，独立成段 |
 | **代码块打断列表** | 列表项以「：」结尾 → 紧跟顶格 ``` 围栏 → 围栏后还有正文或后续条目 | 改为有序列表（`1.` `2.`），围栏与后续段落整体缩进 3 空格；CommonMark 合法，Obsidian / VS Code 可正常渲染 |
 | **软换行粘连** | 上一句已用句号/问号收尾，下一句却同一段 | 中间补空行，拆成两段 |
+| **代码卡片被拍成一行**（已脚本化） | `<pre>` 下每行一个 `<code>` 兄弟节点，`get_text()` 只剩一行 | 脚本按 `<code>` 逐行还原、语言取 `data-lang`；人工复核围栏语言与缩进 |
+| **块级 span 列表被吞成一段**（已脚本化） | 一个 `<p>` 里 N 个 `display:block` 的 span，首字符是 `•` | 脚本改写成 `ul`/`ol`；人工复核它是否真该是列表 |
 
 ### 3.1 分支 B 的人工步骤（脚本到骨架为止）
 
@@ -144,6 +152,10 @@ python 脚本/convert.py 页面.html --apply --frontmatter   # 归档用：补 Y
 | 代码块压成一行 | `<pre><code>` 的换行是 `<br/>`，`get_text()` 不产生换行 | 先把 `<br>` 全部 `replace_with("\n")` 再取文本 |
 | 图片空链接 | 微信图片真实地址在 `data-src`，`src` 为空 | 写回 `src` 再转换，否则输出 `![]()` |
 | 段落粘成一块 | 微信用 `<section>` 当 `<p>` 用，markdownify 不认 | 只含行内内容的 `section` 改名 `p`（判据：子元素中没有 p/ul/li/pre/h 等块级标签） |
+| **代码卡片的代码只剩一行** | `<pre>` 里每行一个 `<code>`，`<br>` 替换管不到 | 逐 `<code>` 取行重写成纯文本，再进 `convert_pre` |
+| **列表被吞成一整段** | 作者用 `display:block` 的 span 当 `<li>` | 判据（全为 span + display:block + 首字符是项目符号）成立才改写成 `ul`/`ol` |
+| **归档 md 里还挂着微信 CDN 图** | mmbiz 图要 Referer、会过期 | `--localize-images` 落盘 `assets/<md 名>/` 并改相对路径 |
+| **source 一栏全是「微信公众平台」** | `og:site_name` 给的是站点名，不是号名 | 先取 `js_wx_follow_nickname`，再退回 `js_name`，最后才用 `og:site_name` |
 | 后处理误伤围栏 | 清理"残留双反引号"的正则 ` ``→` ` 会把 ``` 降级成 `` | 逐行处理，`lstrip().startswith("```")` 的行跳过 |
 | 头图判定抓错上下文 | 取 alt 时向上找到正文容器之外，抓到页面标题 | `prev_text_alt` 上溯必须止于正文容器 |
 | **HTML 里根本没有正文** | body 纯文本只有几十字，`#js_content` 空，`html_to_md.py` 报"最长文本 div（18 字）" | 判断为图片型图文消息，改走分支 B；`curl` 无效，渲染后用无头浏览器 `--dump-dom` |
@@ -166,6 +178,7 @@ python 脚本/convert.py 页面.html --apply --frontmatter   # 归档用：补 Y
 - [ ] **图片**：数量 = 内容图数量（不含头图/二维码/动图），`--check-images` 全部 200
 - [ ] **标题**：H1 1 个，H2/H3 数量与原文一致（先在原文统计 `<h2>`/`<h3>`）
 - [ ] **渲染**：markdown-it 渲染后，列表内代码块落在 `<pre>` 内
+- [ ] **图片本地化**：开 `--localize-images` 后正文里没有远端图（`md_verify --strict` 的「远端图」为 0）
 
 分支 B：
 

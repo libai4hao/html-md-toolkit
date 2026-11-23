@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import urllib.request
 
 try:
     from bs4 import BeautifulSoup
@@ -56,6 +57,17 @@ def meta(soup, *keys):
         tag = soup.find("meta", attrs={"property": k}) or soup.find("meta", attrs={"name": k})
         if tag and tag.get("content"):
             return tag["content"].strip()
+    return ""
+
+
+def wechat_site(soup):
+    """公众号名：og:site_name 通常只给「微信公众平台」，归档要的是号名本身。"""
+    for sid in ("js_wx_follow_nickname", "js_name"):
+        node = soup.find(id=sid)
+        if node:
+            t = node.get_text(strip=True)
+            if t:
+                return t
     return ""
 
 
@@ -111,15 +123,91 @@ def kill_footer(content, keywords, tail_ratio=0.75):
 
 # ---------------------------------------------------------------- 结构修复
 def fix_pre(content):
-    """<pre> 里用 <br>/<p> 断行，必须先还原为 \\n 再取文本。"""
+    """<pre> 里用 <br>/<p> 断行，必须先还原为 \\n 再取文本。
+
+    微信代码卡片是「每行一个 <code>」：一行一行的 <code> 兄弟节点，get_text()
+    会把整段代码拍成一行。这类结构必须逐 <code> 取行后重写成纯文本再交给
+    markdownify，否则代码块只有一行、无法阅读。
+    """
     count = 0
     for pre in content.find_all("pre"):
         count += 1
+        codes = [c for c in pre.find_all("code") if c.find_parent("code") is None]
+        if len(codes) > 1:
+            lines = []
+            for c in codes:
+                for br in c.find_all("br"):
+                    br.replace_with("\n")
+                lines.extend(c.get_text().split("\n"))
+            text = "\n".join(ln.rstrip() for ln in lines)
+            pre.clear()
+            pre.append(text)
+            continue
         for br in pre.find_all("br"):
             br.replace_with("\n")
         for p in pre.find_all("p"):
             p.insert_after("\n")
             p.unwrap()
+    return count
+
+
+BULLET_CHARS = "•·●○■□▪▫▶►◆◇"
+BULLET_RE = re.compile(r"^[%s]\s*" % re.escape(BULLET_CHARS))
+ORDERED_RE = re.compile(r"^(\d{1,2})\s*[)）、.．]\s*")
+CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+
+
+def normalize_block_spans(content, soup):
+    """把「一个 <p> 里塞了 N 个 display:block 的 span」还原成列表。
+
+    公众号里常见作者用 display:block 的 span 当列表项（字形前面还带 •），
+    markdownify 只认 li，于是整段被吞成一个段落。判据收紧到：非空白子节点
+    必须全是 span、都带 display:block、且第一个字符是项目符号，才改写成
+    ul / ol，避免误伤普通排版。
+    """
+    count = 0
+    for el in list(content.find_all(["p", "section", "div"])):
+        spans = [c for c in el.children if getattr(c, "name", None) == "span"]
+        if len(spans) < 2:
+            continue
+        others = [c for c in el.children if getattr(c, "name", None) != "span" and str(c).strip()]
+        if others:
+            continue
+        if not all("display" in (s.get("style") or "") and "block" in (s.get("style") or "")
+                   for s in spans):
+            continue
+        texts = [re.sub(r"[ \t\u3000]+", " ", s.get_text(" ", strip=True)).strip() for s in spans]
+        if not texts or not all(BULLET_RE.match(t) for t in texts):
+            continue
+        items, ordered, numbers = [], True, []
+        for t in texts:
+            body = BULLET_RE.sub("", t, count=1).strip()
+            if body and body[0] in CIRCLED:
+                numbers.append(CIRCLED.index(body[0]) + 1)
+                body = body[1:].lstrip(" ，,、:：.)）】")
+            else:
+                m = ORDERED_RE.match(body)
+                if m:
+                    numbers.append(int(m.group(1)))
+                    body = body[m.end():].lstrip(" ，,、:：.)）】")
+                elif numbers:
+                    numbers.append(numbers[-1] + 1)
+                    ordered = False
+                else:
+                    ordered = False
+            if body:
+                items.append(body)
+        if len(items) < 2:
+            continue
+        tag = soup.new_tag("ol" if ordered else "ul")
+        if ordered and numbers and numbers[0] > 1:
+            tag["start"] = str(numbers[0])
+        for body in items:
+            li = soup.new_tag("li")
+            li.string = body
+            tag.append(li)
+        el.replace_with(tag)
+        count += 1
     return count
 
 
@@ -188,11 +276,71 @@ def fix_images(content, mode, auto_alt, cover_url):
     return kept, dropped
 
 
+MD_IMG_RE = re.compile(r'!\[([^\]]*)\]\((https?://[^)\s]+)(?:\s+"[^"]*")?\)')
+EXT_BY_CTYPE = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}
+
+
+def localize_images(md, md_path, assets_dir=None):
+    """把正文里的远端图下载到本地 assets/<md 名>/，并改写为相对路径。
+
+    mmbiz 图需要 Referer 且会过期，归档时留在正文里迟早打不开；本地化之后
+    md 自带图，md_verify --strict 的「远端图」一项也才能为 0。
+    """
+    stem = os.path.splitext(os.path.basename(md_path))[0]
+    base = assets_dir or os.path.join(os.path.dirname(md_path), "assets", stem)
+    os.makedirs(base, exist_ok=True)
+    saved, failed = [], []
+
+    def repl(m):
+        alt, url = m.group(1), m.group(2)
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "Mozilla/5.0", "Referer": "https://mp.weixin.qq.com/"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = r.read()
+                ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            ext = EXT_BY_CTYPE.get(ctype) or "jpg"
+            name = "img%02d.%s" % (len(saved) + 1, ext)
+            path = os.path.join(base, name)
+            with open(path, "wb") as f:
+                f.write(data)
+            rel = os.path.relpath(path, os.path.dirname(md_path) or ".").replace(os.sep, "/")
+            saved.append(name)
+            return "![%s](%s)" % (alt, rel)
+        except Exception as exc:  # 下载失败保留原链接，交由 --check-images 复核
+            failed.append({"url": url, "err": str(exc)})
+            return m.group(0)
+
+    return MD_IMG_RE.sub(repl, md), saved, failed
+
+
 # ---------------------------------------------------------------- 转换与后处理
+LANG_MAP = {
+    "py": "python", "python": "python", "py3": "python",
+    "js": "javascript", "javascript": "javascript", "ts": "typescript", "typescript": "typescript",
+    "sh": "bash", "shell": "bash", "bash": "bash", "zsh": "bash",
+    "cmd": "bat", "bat": "bat", "ps1": "powershell", "powershell": "powershell",
+    "cs": "csharp", "c#": "csharp", "c++": "cpp", "cpp": "cpp", "c": "c",
+    "go": "go", "rust": "rust", "java": "java", "kotlin": "kotlin", "lua": "lua",
+    "sql": "sql", "json": "json", "yaml": "yaml", "yml": "yaml", "xml": "xml",
+    "html": "html", "css": "css", "php": "php", "ruby": "ruby", "rb": "ruby",
+}
+
+
+def fence_lang(raw, declared):
+    """围栏语言：先信 data-lang，再按 SQL 特征猜，最后 text。"""
+    lang = LANG_MAP.get((declared or "").strip().lower().lstrip("language-"))
+    if lang:
+        return lang
+    if re.search(r"CREATE\s+TABLE|SELECT\s", raw, re.I) and "mysql>" not in raw:
+        return "sql"
+    return "text"
+
+
 class CleanConverter(MarkdownConverter):
     def convert_pre(self, el, text, parent_tags):
         raw = el.get_text()
-        lang = "sql" if re.search(r"CREATE\s+TABLE|SELECT\s", raw, re.I) and "mysql>" not in raw else "text"
+        lang = fence_lang(raw, el.get("data-lang"))
         lines = [ln.rstrip() for ln in raw.split("\n")]
         while lines and not lines[0].strip():
             lines.pop(0)
@@ -286,7 +434,7 @@ def convert(src, out, args):
     title = args.title or meta(soup, "og:title", "twitter:title")
     author = args.author or meta(soup, "author", "og:article:author", "twitter:creator")
     url = args.url or meta(soup, "og:url")
-    source = args.source or meta(soup, "og:site_name")
+    source = args.source or wechat_site(soup) or meta(soup, "og:site_name")
     cover = meta(soup, "og:image")
 
     footer_hits = kill_footer(content, [k for k in args.footer_keywords.split(",") if k], args.footer_ratio)
@@ -297,10 +445,21 @@ def convert(src, out, args):
         for img in content.find_all("img"):
             img.decompose()
     sec_count = normalize_inline_sections(content)
+    span_lists = normalize_block_spans(content, soup)
 
     conv = CleanConverter(heading_style="ATX", bullets="-", strong_em_symbol="*",
                           escape_asterisks=False, escape_underscores=False, escape_misc=False)
     body = postprocess(conv.convert_soup(content))
+
+    localize = None
+    if args.localize_images:
+        if args.dry_run:
+            pending = len(MD_IMG_RE.findall(body))
+            localize = {"本地化": "dry-run 跳过（%d 张待下载）" % pending, "失败": []}
+        else:
+            body, saved, failed = localize_images(body, out, args.assets_dir)
+            localize = {"本地化": "assets/%s/%d 张" % (os.path.splitext(os.path.basename(out))[0], len(saved)),
+                        "失败": failed}
 
     structure = {
         "h1": len(re.findall(r"(?m)^# ", body)),
@@ -325,10 +484,13 @@ def convert(src, out, args):
         "源文件": src,
         "编码": enc,
         "正文容器": how,
+        "来源": source or "未取到",
         "页脚移除": footer_hits or "无",
         "代码块": pre_count,
         "图片保留/丢弃": "%d / %d（gif %d，封面 %d）" % (len(imgs), sum(dropped.values()), dropped["gif"], dropped["cover"]),
         "section→p": sec_count,
+        "块级 span→列表": span_lists,
+        "图片本地化": localize or "未开启",
         "结构": structure,
         "校验": rep,
         "输出": None if args.dry_run else out,
@@ -351,6 +513,9 @@ def main():
     ap.add_argument("--images", choices=["content", "all", "none"], default="content",
                     help="图片策略：content=保留内容图丢 gif/封面；all=全保留；none=全丢")
     ap.add_argument("--alt", choices=["auto", "none"], default="auto", help="图片 alt 是否用前一段文字自动生成")
+    ap.add_argument("--localize-images", action="store_true",
+                    help="把正文远端图下载到 assets/<md 名>/ 并改写为相对路径（归档必须开）")
+    ap.add_argument("--assets-dir", help="图片本地化的目标目录，默认 <md 同目录>/assets/<md 名>")
     ap.add_argument("--no-frontmatter", action="store_true", help="不生成 YAML 头与 H1")
     ap.add_argument("--verify", action="store_true", help="逐行核对原文覆盖率")
     ap.add_argument("--check-images", action="store_true", help="校验图片 URL 是否可访问")

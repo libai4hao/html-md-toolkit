@@ -7,7 +7,7 @@
 
 | 路径 | 内容 |
 |---|---|
-| `脚本/html_to_md.py` | 分支 A：正文在 `#js_content` 里的普通富文本 HTML（BeautifulSoup + markdownify） |
+| `脚本/html_to_md.py` | 分支 A：正文在 `#js_content` 里的普通富文本 HTML（代码卡片逐行还原 / 块级 span 还原列表 / `--localize-images` 图片落盘） |
 | `脚本/wechat_picture_page.py` | 分支 B：图片型图文消息（正文是 N 张长图，靠 JS 注入） |
 | `脚本/convert.py` | 分支 C：白名单 class + 多形态兜底（问答 / 表单 / 文章 / 知乎搜索、`.mht` 解包），零第三方依赖 |
 | `脚本/html2md_batch.ps1` | 分支 D：pandoc 批量转换整棵目录 / 通配符，并行 + 增量 + 日志 |
@@ -25,6 +25,7 @@
 ```powershell
 # 分支 A：普通富文本 HTML
 python 脚本/html_to_md.py 文章.html -o 笔记.md
+python 脚本/html_to_md.py 文章.html --localize-images   # 归档：图片落盘到 assets/<md 名>/
 
 # 分支 B：图片型图文消息（先抓骨架 + 图片，再由人逐张转录）
 python 脚本/wechat_picture_page.py "https://mp.weixin.qq.com/s/<id>" -o 笔记.md --drop "1,17"

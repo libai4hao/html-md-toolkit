@@ -259,5 +259,79 @@ class RealFixtureTest(unittest.TestCase):
             self.assertFalse(rd(out).startswith(b"\xef\xbb\xbf"))
 
 
+class BranchAFeatureTest(unittest.TestCase):
+    """分支 A 的四个结构性改进：代码卡片逐行、块级 span 列表、公众号名 source、图片本地化。"""
+
+    def convert(self, html, extra=()):
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "a.html")
+            out = os.path.join(td, "a.md")
+            wt(src, html)
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "html_to_md.py"), src,
+                                "-o", out, "--overwrite"] + list(extra),
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return rd(out).decode("utf-8")
+
+    def test_wechat_code_card_lines(self):
+        """微信代码卡片：每行一个 <code>，不能拍成一行；语言取 data-lang。"""
+        md = self.convert(
+            '<html><head><meta property="og:title" content="代码卡"/></head><body>'
+            '<div id="js_content"><p>代码如下：</p>'
+            '<pre data-lang="python"><code># 注释</code><code>def f(x):</code>'
+            "<code>    return x + 1</code></pre></div></body></html>")
+        self.assertIn("```python\n# 注释\ndef f(x):\n    return x + 1\n```", md)
+        self.assertNotIn("```text", md)
+
+    def test_block_spans_become_ordered_list(self):
+        """display:block 的 span 当列表项用时，要还原成列表而不是一整段。"""
+        md = self.convert(
+            '<html><head><meta property="og:title" content="列表"/></head><body>'
+            '<div id="js_content"><p>流程如下：</p>'
+            '<p><span style="display:block">•1)，第一步</span>'
+            '<span style="display:block">•2)，第二步</span>'
+            '<span style="display:block">•3)，第三步</span></p></div></body></html>')
+        self.assertNotIn("第一步第二步", md)
+        for i, step in enumerate(("第一步", "第二步", "第三步"), 1):
+            self.assertIn("%d. %s" % (i, step), md)
+
+    def test_source_prefers_account_name(self):
+        """og:site_name 只给「微信公众平台」，归档要公众号名。"""
+        md = self.convert(
+            '<html><head><meta property="og:title" content="来源测试"/>'
+            '<meta property="og:site_name" content="微信公众平台"/></head><body>'
+            '<div id="js_wx_follow_nickname">某技术号</div>'
+            '<div id="js_content"><p>正文</p></div></body></html>')
+        self.assertIn("source: 某技术号", md)
+        self.assertNotIn("source: 微信公众平台", md)
+
+    def test_localize_images(self):
+        """远端图落盘到 assets/<md 名>/ 并改写为相对路径。"""
+        sys.path.insert(0, SCRIPTS)
+        import html_to_md as h2m
+
+        class FakeResp:
+            headers = {"Content-Type": "image/png"}
+
+            def read(self):
+                return b"\x89PNG\r\n"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        with tempfile.TemporaryDirectory() as td:
+            md_path = os.path.join(td, "笔记.md")
+            wt(md_path, "![图](https://cdn.example/a.png)\n")
+            with mock.patch.object(h2m.urllib.request, "urlopen", return_value=FakeResp()):
+                md, saved, failed = h2m.localize_images("![图](https://cdn.example/a.png)\n", md_path)
+            self.assertEqual(saved, ["img01.png"])
+            self.assertEqual(failed, [])
+            self.assertIn("](assets/笔记/img01.png)", md)
+            self.assertTrue(os.path.isfile(os.path.join(td, "assets", "笔记", "img01.png")))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
