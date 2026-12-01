@@ -155,15 +155,29 @@ BULLET_CHARS = "•·●○■□▪▫▶►◆◇"
 BULLET_RE = re.compile(r"^[%s]\s*" % re.escape(BULLET_CHARS))
 ORDERED_RE = re.compile(r"^(\d{1,2})\s*[)）、.．]\s*")
 CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+CIRCLED_RE = re.compile(r"^([%s])\s*" % re.escape(CIRCLED))
+DECIMAL_RE = re.compile(r"^\d{1,2}[.．]\d")      # 1.5 倍、2.0 版本不是列表项
+
+
+def span_prefix(text):
+    """列表项前缀的种类：bullet / circled / numbered；都不是返回 None。"""
+    if BULLET_RE.match(text):
+        return "bullet"
+    if CIRCLED_RE.match(text):
+        return "circled"
+    if not DECIMAL_RE.match(text) and ORDERED_RE.match(text):
+        return "numbered"
+    return None
 
 
 def normalize_block_spans(content, soup):
     """把「一个 <p> 里塞了 N 个 display:block 的 span」还原成列表。
 
-    公众号里常见作者用 display:block 的 span 当列表项（字形前面还带 •），
-    markdownify 只认 li，于是整段被吞成一个段落。判据收紧到：非空白子节点
-    必须全是 span、都带 display:block、且第一个字符是项目符号，才改写成
-    ul / ol，避免误伤普通排版。
+    公众号里常见作者用 display:block 的 span 当列表项，写法有三种：`•`
+    项目符号、`①②③` 圈号、`1.` 阿拉伯数字。markdownify 只认 li，于是整段
+    被吞成一个段落。判据收紧到：非空白子节点必须全是 span、都带
+    display:block、且每一项都以列表前缀开头，才改写成 ul / ol；同一组里
+    混着 `•` 与序号的一律不动，交给人工，避免把普通排版误当列表。
     """
     count = 0
     for el in list(content.find_all(["p", "section", "div"])):
@@ -177,24 +191,39 @@ def normalize_block_spans(content, soup):
                    for s in spans):
             continue
         texts = [re.sub(r"[ \t\u3000]+", " ", s.get_text(" ", strip=True)).strip() for s in spans]
-        if not texts or not all(BULLET_RE.match(t) for t in texts):
+        kinds = [span_prefix(t) for t in texts]
+        if len(texts) < 2 or any(k is None for k in kinds):
             continue
-        items, ordered, numbers = [], True, []
-        for t in texts:
-            body = BULLET_RE.sub("", t, count=1).strip()
-            if body and body[0] in CIRCLED:
-                numbers.append(CIRCLED.index(body[0]) + 1)
-                body = body[1:].lstrip(" ，,、:：.)）】")
-            else:
-                m = ORDERED_RE.match(body)
+        # • 与 ①②③ 混排说明不是真列表（或作者写法不一致），保持原样最安全
+        if "bullet" in kinds and len(set(kinds)) > 1:
+            continue
+        items, ordered, numbers = [], False, []
+        for t, kind in zip(texts, kinds):
+            if kind == "bullet":
+                body = BULLET_RE.sub("", t, count=1).strip()
+                m = CIRCLED_RE.match(body)
                 if m:
-                    numbers.append(int(m.group(1)))
+                    ordered = True
+                    numbers.append(CIRCLED.index(m.group(1)) + 1)
                     body = body[m.end():].lstrip(" ，,、:：.)）】")
-                elif numbers:
-                    numbers.append(numbers[-1] + 1)
-                    ordered = False
                 else:
-                    ordered = False
+                    m = ORDERED_RE.match(body)
+                    if m:
+                        ordered = True
+                        numbers.append(int(m.group(1)))
+                        body = body[m.end():].lstrip(" ，,、:：.)）】")
+                    elif numbers:
+                        numbers.append(numbers[-1] + 1)
+            elif kind == "circled":
+                m = CIRCLED_RE.match(t)
+                ordered = True
+                numbers.append(CIRCLED.index(m.group(1)) + 1)
+                body = t[m.end():].lstrip(" ，,、:：.)）】")
+            else:                                   # numbered
+                m = ORDERED_RE.match(t)
+                ordered = True
+                numbers.append(int(m.group(1)))
+                body = t[m.end():].lstrip(" ，,、:：.)）】")
             if body:
                 items.append(body)
         if len(items) < 2:

@@ -295,6 +295,41 @@ class BranchAFeatureTest(unittest.TestCase):
         for i, step in enumerate(("第一步", "第二步", "第三步"), 1):
             self.assertIn("%d. %s" % (i, step), md)
 
+    def test_block_spans_circled_become_ordered_list(self):
+        """圈号写法（① ② ③）同样是列表项，不能压成一段。"""
+        md = self.convert(
+            '<html><head><meta property="og:title" content="圈号列表"/></head><body>'
+            '<div id="js_content"><p>顺序如下：</p>'
+            '<p><span style="display:block">① 甲</span>'
+            '<span style="display:block">② 乙</span>'
+            '<span style="display:block">③ 丙</span></p></div></body></html>')
+        self.assertNotIn("甲② 乙", md)
+        for i, item in enumerate(("甲", "乙", "丙"), 1):
+            self.assertIn("%d. %s" % (i, item), md)
+
+    def test_block_spans_arabic_numbers_become_ordered_list(self):
+        """1. / 2. / 3. 写法同样要还原，且不能把序号留在正文里。"""
+        md = self.convert(
+            '<html><head><meta property="og:title" content="数字列表"/></head><body>'
+            '<div id="js_content"><p>步骤：</p>'
+            '<p><span style="display:block">1. 甲</span>'
+            '<span style="display:block">2. 乙</span>'
+            '<span style="display:block">3. 丙</span></p></div></body></html>')
+        self.assertNotIn("1. 甲2. 乙", md)
+        for i, item in enumerate(("甲", "乙", "丙"), 1):
+            self.assertIn("%d. %s" % (i, item), md)
+
+    def test_block_spans_without_marker_stay_paragraph(self):
+        """没有列表前缀的块级 span 不是列表，不能被误改成列表项。"""
+        md = self.convert(
+            '<html><head><meta property="og:title" content="普通块"/></head><body>'
+            '<div id="js_content"><p>'
+            '<span style="display:block">第一段文字</span>'
+            '<span style="display:block">第二段文字</span>'
+            '<span style="display:block">1.5 倍速播放</span></p></div></body></html>')
+        self.assertNotIn("- 第一段文字", md)
+        self.assertNotIn("1. 5 倍速", md)
+
     def test_source_prefers_account_name(self):
         """og:site_name 只给「微信公众平台」，归档要公众号名。"""
         md = self.convert(

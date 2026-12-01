@@ -129,7 +129,7 @@ python 脚本/convert.py 页面.html --apply --frontmatter   # 归档用：补 Y
 | **代码块打断列表** | 列表项以「：」结尾 → 紧跟顶格 ``` 围栏 → 围栏后还有正文或后续条目 | 改为有序列表（`1.` `2.`），围栏与后续段落整体缩进 3 空格；CommonMark 合法，Obsidian / VS Code 可正常渲染 |
 | **软换行粘连** | 上一句已用句号/问号收尾，下一句却同一段 | 中间补空行，拆成两段 |
 | **代码卡片被拍成一行**（已脚本化） | `<pre>` 下每行一个 `<code>` 兄弟节点，`get_text()` 只剩一行 | 脚本按 `<code>` 逐行还原、语言取 `data-lang`；人工复核围栏语言与缩进 |
-| **块级 span 列表被吞成一段**（已脚本化） | 一个 `<p>` 里 N 个 `display:block` 的 span，首字符是 `•` | 脚本改写成 `ul`/`ol`；人工复核它是否真该是列表 |
+| **块级 span 列表被吞成一段**（已脚本化） | 一个 `<p>` 里 N 个 `display:block` 的 span，每项以列表前缀开头（`•` / `①②③` / `1.`） | 脚本改写成 `ul`/`ol`；`•` 与序号混排的保持原样交人工 |
 
 ### 3.1 分支 B 的人工步骤（脚本到骨架为止）
 
@@ -153,7 +153,7 @@ python 脚本/convert.py 页面.html --apply --frontmatter   # 归档用：补 Y
 | 图片空链接 | 微信图片真实地址在 `data-src`，`src` 为空 | 写回 `src` 再转换，否则输出 `![]()` |
 | 段落粘成一块 | 微信用 `<section>` 当 `<p>` 用，markdownify 不认 | 只含行内内容的 `section` 改名 `p`（判据：子元素中没有 p/ul/li/pre/h 等块级标签） |
 | **代码卡片的代码只剩一行** | `<pre>` 里每行一个 `<code>`，`<br>` 替换管不到 | 逐 `<code>` 取行重写成纯文本，再进 `convert_pre` |
-| **列表被吞成一整段** | 作者用 `display:block` 的 span 当 `<li>` | 判据（全为 span + display:block + 首字符是项目符号）成立才改写成 `ul`/`ol` |
+| **列表被吞成一整段** | 作者用 `display:block` 的 span 当 `<li>` | 判据（全为 span + display:block + 每项都以 `•`/`①②③`/`1.` 开头且写法一致）成立才改写成 `ul`/`ol` |
 | **归档 md 里还挂着微信 CDN 图** | mmbiz 图要 Referer、会过期 | `--localize-images` 落盘 `assets/<md 名>/` 并改相对路径 |
 | **source 一栏全是「微信公众平台」** | `og:site_name` 给的是站点名，不是号名 | 先取 `js_wx_follow_nickname`，再退回 `js_name`，最后才用 `og:site_name` |
 | 后处理误伤围栏 | 清理"残留双反引号"的正则 ` ``→` ` 会把 ``` 降级成 `` | 逐行处理，`lstrip().startswith("```")` 的行跳过 |
